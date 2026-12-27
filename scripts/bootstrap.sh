@@ -29,16 +29,22 @@ else
   warn "未找到 docker compose，请安装 compose 插件"; exit 1
 fi
 mkdir -p "$SECRETS_DIR" data
+umask 077
 
 # ---------- 生成令牌 ----------
 say "[2/4] 生成管理令牌"
-gen() { LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 32; }
+# 先读取固定字节数，避免下游提前关闭管道导致 pipefail 报错。
+generate_token() { od -An -v -N 16 -tx1 /dev/urandom | tr -d '[:space:]'; }
+
+# Fernet 要求 32 个随机字节，使用 URL 安全的 Base64 编码并保留填充。
+generate_master_key() { head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '[:space:]'; }
 
 if [ -f "$SECRETS_DIR/admin_token" ]; then
   warn "secrets/admin_token 已存在，保持不变"
   TOKEN=$(cat "$SECRETS_DIR/admin_token")
 else
-  TOKEN=$(gen)
+  TOKEN=$(generate_token)
+  [[ $TOKEN =~ ^[0-9a-f]{32}$ ]] || { warn "管理令牌生成失败"; exit 1; }
   printf '%s' "$TOKEN" > "$SECRETS_DIR/admin_token"
   chmod 600 "$SECRETS_DIR/admin_token"
   ok "secrets/admin_token 已生成（32 位十六进制）"
@@ -47,7 +53,9 @@ fi
 if [ -f "$SECRETS_DIR/master_key" ]; then
   warn "secrets/master_key 已存在，保持不变"
 else
-  LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 44 > "$SECRETS_DIR/master_key"
+  MASTER_KEY=$(generate_master_key)
+  [[ $MASTER_KEY =~ ^[A-Za-z0-9_-]{43}=$ ]] || { warn "主密钥生成失败"; exit 1; }
+  printf '%s' "$MASTER_KEY" > "$SECRETS_DIR/master_key"
   chmod 600 "$SECRETS_DIR/master_key"
   ok "secrets/master_key 已生成"
 fi
